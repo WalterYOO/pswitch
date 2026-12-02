@@ -7,6 +7,28 @@
 0.1.5 及更早版本没有独立的变更文件，可查看 git 历史与
 [tags](https://github.com/WalterYOO/pswitch/tags)。
 
+## [0.1.10] - 2026-12-02
+
+三份实现（Python / Go / Rust）统一发布 0.1.10。
+
+### 新增
+
+- **可配置的 `no_proxy`**：配置文件新增 `no_proxy` 数组（也接受逗号分隔字符串），
+  默认 `["127.0.0.1", "localhost"]`。`pswitch env` 输出的 `no_proxy` / `NO_PROXY`
+  和 `system on` / `system use` 写入的系统 bypass 列表都从它读取；加载时自动去
+  空白、去重。
+- **`pswitch system bypass [--merge|--overwrite]`**：查看系统与 pswitch 两份 bypass
+  列表及差异。`--merge` 把系统独有项并入 pswitch 配置，`--overwrite` 用系统列表
+  覆盖 pswitch 配置。
+- **`system on` / `system use` 的差异保护**：写入前先读系统 bypass。系统项全部包含
+  在 pswitch 配置里时直接应用；存在系统独有项时列出差异并询问 并入 / 覆盖 / 取消。
+  非交互场景用 `--bypass merge` 或 `--bypass overwrite`，否则直接报错退出，不会
+  静默丢掉系统里已有的绕过项。读取失败（包括 networksetup 在无授权会话下把错误
+  写到 stdout / stderr）时中止，只有显式 `--bypass overwrite` 才会继续。
+- `no_proxy` 为空时向 `networksetup -setproxybypassdomains` 传 `Empty`，确保旧
+  bypass 列表真的被清空；所有 `networksetup -set*` 命令现在会检查返回码，失败时
+  报错退出而不是打印成功。
+
 ## [0.1.9] - 2026-10-30
 
 三份实现（Python / Go / Rust）统一发布 0.1.9。

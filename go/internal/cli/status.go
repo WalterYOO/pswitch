@@ -203,6 +203,7 @@ func cmdEnv(args []string) int {
 	addr := config.JoinHostPort(host, port)
 	proxy := fmt.Sprintf("http://%s", addr)
 	socks := fmt.Sprintf("socks5://%s", addr)
+	noProxy := config.NoProxyJoin(cfg.NoProxy)
 	for _, line := range []string{
 		fmt.Sprintf(`export http_proxy="%s"`, proxy),
 		fmt.Sprintf(`export https_proxy="%s"`, proxy),
@@ -210,8 +211,8 @@ func cmdEnv(args []string) int {
 		fmt.Sprintf(`export HTTPS_PROXY="%s"`, proxy),
 		fmt.Sprintf(`export all_proxy="%s"`, socks),
 		fmt.Sprintf(`export ALL_PROXY="%s"`, socks),
-		`export no_proxy="127.0.0.1,localhost"`,
-		`export NO_PROXY="127.0.0.1,localhost"`,
+		fmt.Sprintf(`export no_proxy="%s"`, noProxy),
+		fmt.Sprintf(`export NO_PROXY="%s"`, noProxy),
 	} {
 		fmt.Println(line)
 	}

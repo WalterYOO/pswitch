@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::completion;
 use crate::config::{self, Config, Health, Upstream};
@@ -128,10 +128,22 @@ enum LanAction {
     Status,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum BypassMode {
+    /// 把系统独有项并入 pswitch 配置后应用
+    Merge,
+    /// 用 pswitch 配置覆盖系统列表，丢弃系统独有项
+    Overwrite,
+}
+
 #[derive(Subcommand)]
 enum SystemAction {
     /// 把系统代理指向本地 pswitch 端口
-    On,
+    On {
+        /// 系统 bypass 有 pswitch 未包含项时如何处理（默认交互询问）
+        #[arg(long, value_enum)]
+        bypass: Option<BypassMode>,
+    },
     /// 关闭系统代理
     Off,
     /// 查看系统代理状态
@@ -140,6 +152,18 @@ enum SystemAction {
     Use {
         /// 上游名字，或 host:port
         target: String,
+        /// 系统 bypass 有 pswitch 未包含项时如何处理（默认交互询问）
+        #[arg(long, value_enum)]
+        bypass: Option<BypassMode>,
+    },
+    /// 查看系统 bypass 列表，或导入到 pswitch 配置
+    Bypass {
+        /// 把系统项并入 pswitch 配置
+        #[arg(long, conflicts_with = "overwrite")]
+        merge: bool,
+        /// 用系统列表覆盖 pswitch 配置
+        #[arg(long)]
+        overwrite: bool,
     },
 }
 
@@ -548,7 +572,7 @@ fn cmd_use(target: &str) -> i32 {
     let mut cfg = config::load_config();
     if target == "direct" {
         cfg.mode = "direct".to_string();
-        config::save_config(&cfg);
+        let _ = config::save_config(&cfg);
         util::signal_daemon(libc::SIGHUP);
         println!("已切换为 direct：所有请求直接连目标，不经过任何上游");
         return 0;
@@ -559,7 +583,7 @@ fn cmd_use(target: &str) -> i32 {
     }
     if target == "auto" {
         cfg.mode = "auto".to_string();
-        config::save_config(&cfg);
+        let _ = config::save_config(&cfg);
         util::signal_daemon(libc::SIGHUP);
         println!("已切换为 auto：按顺序自动选择第一个可用的上游");
         return 0;
@@ -584,7 +608,7 @@ fn cmd_use(target: &str) -> i32 {
     }
     cfg.mode = "manual".to_string();
     cfg.active = Some(u.name.clone());
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
     println!("已切换: {} -> {}", u.name, u.addr);
     0
@@ -627,7 +651,7 @@ fn cmd_add(name: &str, addr: &str) -> i32 {
     if cfg.active.as_deref().is_none_or(|s| s.is_empty()) {
         cfg.active = Some(name.to_string());
     }
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
     println!("已添加: {} -> {}", name, addr);
     if cfg.upstreams.len() == 1 {
@@ -652,7 +676,7 @@ fn cmd_remove(name: &str) -> i32 {
             .map(|u| u.name.clone())
             .or_else(|| cfg.upstreams.first().map(|u| u.name.clone()));
     }
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
     println!("已删除: {}", name);
     0
@@ -704,7 +728,7 @@ fn cmd_priority(name: Option<&str>, pos: Option<usize>) -> i32 {
     let moved_name = u.name.clone();
     let still_disabled = !u.enabled;
     cfg.upstreams.insert(pos - 1, u);
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
     let order = cfg
         .upstreams
@@ -749,7 +773,7 @@ fn set_enabled(name: &str, enabled: bool) -> i32 {
     cfg.upstreams[idx].enabled = enabled;
     let addr = cfg.upstreams[idx].addr.clone();
     let u_name = cfg.upstreams[idx].name.clone();
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
 
     if enabled {
@@ -919,7 +943,7 @@ fn lan_set_list(mut cfg: Config, entries: Vec<String>, clear: bool, is_allow: bo
     } else {
         cfg.deny_cidrs = normalized.clone();
     }
-    config::save_config(&cfg);
+    let _ = config::save_config(&cfg);
     util::signal_daemon(libc::SIGHUP);
 
     if normalized.is_empty() {
@@ -961,7 +985,7 @@ fn apply_listen(cfg: &Config, new_listen: &str) -> i32 {
     let old_listen = cfg.listen.clone();
     let mut next = cfg.clone();
     next.listen = new_listen.to_string();
-    config::save_config(&next);
+    let _ = config::save_config(&next);
     if new_listen == old_listen {
         util::signal_daemon(libc::SIGHUP);
         return 0;
@@ -993,6 +1017,7 @@ fn cmd_env() -> i32 {
     let addr = format!("{}:{}", host, port);
     let proxy = format!("http://{}", addr);
     let socks = format!("socks5://{}", addr);
+    let no_proxy = config::no_proxy_join(&cfg.no_proxy);
     for line in [
         format!("export http_proxy=\"{}\"", proxy),
         format!("export https_proxy=\"{}\"", proxy),
@@ -1000,8 +1025,8 @@ fn cmd_env() -> i32 {
         format!("export HTTPS_PROXY=\"{}\"", proxy),
         format!("export all_proxy=\"{}\"", socks),
         format!("export ALL_PROXY=\"{}\"", socks),
-        "export no_proxy=\"127.0.0.1,localhost\"".to_string(),
-        "export NO_PROXY=\"127.0.0.1,localhost\"".to_string(),
+        format!("export no_proxy=\"{}\"", no_proxy),
+        format!("export NO_PROXY=\"{}\"", no_proxy),
     ] {
         println!("{}", line);
     }
@@ -1191,7 +1216,148 @@ fn resolve_system_target(cfg: &Config, target: &str) -> Result<(String, u16), St
     }
 }
 
-fn cmd_system_use(cfg: &Config, target: &str) -> i32 {
+fn join_or_empty(items: &[String]) -> String {
+    if items.is_empty() {
+        "（空）".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+/// 对系统 bypass 与 pswitch 配置做差异处理，返回要写入系统的列表。
+/// 返回 None 表示取消或无法继续。
+fn resolve_bypass(cfg: &mut Config, svc: &str, mode: Option<BypassMode>) -> Option<Vec<String>> {
+    let configured = cfg.no_proxy.clone();
+    let Some(system_list) = system_proxy::system_bypass(svc) else {
+        if matches!(mode, Some(BypassMode::Overwrite)) {
+            println!("无法读取系统 bypass 列表，按 --bypass overwrite 用 pswitch 配置写入");
+            return Some(configured);
+        }
+        println!("无法读取系统 bypass 列表，已中止（不会覆盖系统列表）；确认要覆盖可改用 --bypass overwrite");
+        return None;
+    };
+    let extras = config::no_proxy_missing(&system_list, &configured);
+    if extras.is_empty() {
+        return Some(configured);
+    }
+
+    println!("系统 bypass 有 pswitch 未包含的项: {}", extras.join(", "));
+    let do_merge = |cfg: &mut Config| -> Option<Vec<String>> {
+        let merged = config::no_proxy_union(&configured, &system_list);
+        cfg.no_proxy = merged.clone();
+        if let Err(e) = config::save_config(cfg) {
+            cfg.no_proxy = configured.clone();
+            println!("保存配置失败: {}", e);
+            return None;
+        }
+        println!("已并入 pswitch 配置: {}", join_or_empty(&merged));
+        Some(merged)
+    };
+    match mode {
+        Some(BypassMode::Merge) => return do_merge(cfg),
+        Some(BypassMode::Overwrite) => {
+            println!("按 pswitch 配置写入，系统独有项将被丢弃");
+            return Some(configured);
+        }
+        None => {}
+    }
+    if !system_proxy::is_tty() {
+        println!("非交互环境：请用 --bypass merge（并入配置）或 --bypass overwrite（丢弃系统项）");
+        return None;
+    }
+
+    println!("  [m] 并入 pswitch 配置并应用");
+    println!("  [o] 用 pswitch 配置覆盖系统（丢弃上述项）");
+    println!("  [c] 取消");
+    loop {
+        use std::io::Write;
+        print!("选择 [m/o/c]: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) | Err(_) => {
+                println!();
+                return None;
+            }
+            Ok(_) => {}
+        }
+        match line.trim().to_lowercase().as_str() {
+            "m" | "merge" => return do_merge(cfg),
+            "o" | "overwrite" => {
+                println!("按 pswitch 配置写入，系统独有项将被丢弃");
+                return Some(configured);
+            }
+            "c" | "cancel" | "" => {
+                println!("已取消");
+                return None;
+            }
+            _ => println!("请输入 m、o 或 c"),
+        }
+    }
+}
+
+fn cmd_system_bypass(cfg: &Config, merge: bool, overwrite: bool) -> i32 {
+    let Some(svc) = system_proxy::active_network_service() else {
+        println!("找不到当前活动的网络服务");
+        return 1;
+    };
+    let configured = cfg.no_proxy.clone();
+    let Some(system_list) = system_proxy::system_bypass(&svc) else {
+        println!("无法读取系统 bypass 列表");
+        return 1;
+    };
+    if merge {
+        let mut next = cfg.clone();
+        next.no_proxy = config::no_proxy_union(&configured, &system_list);
+        if let Err(e) = config::save_config(&next) {
+            println!("保存配置失败: {}", e);
+            return 1;
+        }
+        println!(
+            "pswitch no_proxy 已并入系统项: {}",
+            join_or_empty(&next.no_proxy)
+        );
+        println!("执行 pswitch system on 让系统代理生效");
+        return 0;
+    }
+    if overwrite {
+        let mut next = cfg.clone();
+        next.no_proxy = system_list.clone();
+        if let Err(e) = config::save_config(&next) {
+            println!("保存配置失败: {}", e);
+            return 1;
+        }
+        println!(
+            "pswitch no_proxy 已被系统列表覆盖: {}",
+            join_or_empty(&next.no_proxy)
+        );
+        println!("执行 pswitch system on 让系统代理生效");
+        return 0;
+    }
+    println!("pswitch no_proxy: {}", join_or_empty(&configured));
+    println!("系统 bypass（{}）: {}", svc, join_or_empty(&system_list));
+    let system_only = config::no_proxy_missing(&system_list, &configured);
+    let pswitch_only = config::no_proxy_missing(&configured, &system_list);
+    println!(
+        "系统独有: {}",
+        if system_only.is_empty() {
+            "无".to_string()
+        } else {
+            system_only.join(", ")
+        }
+    );
+    println!(
+        "pswitch 独有: {}",
+        if pswitch_only.is_empty() {
+            "无".to_string()
+        } else {
+            pswitch_only.join(", ")
+        }
+    );
+    0
+}
+
+fn cmd_system_use(cfg: &mut Config, target: &str, bypass: Option<BypassMode>) -> i32 {
     let (host, port) = match resolve_system_target(cfg, target) {
         Ok(v) => v,
         Err(msg) => {
@@ -1203,8 +1369,12 @@ fn cmd_system_use(cfg: &Config, target: &str) -> i32 {
         println!("找不到当前活动的网络服务");
         return 1;
     };
-    for args in system_proxy::set_commands(&svc, &host, port) {
-        let _ = system_proxy::networksetup(&args);
+    let Some(no_proxy) = resolve_bypass(cfg, &svc, bypass) else {
+        return 1;
+    };
+    if let Err(e) = system_proxy::apply_system_proxy(&svc, &host, port, &no_proxy) {
+        println!("{}", e);
+        return 1;
     }
     if cfg.upstreams.iter().any(|u| u.name == target) {
         println!(
@@ -1219,14 +1389,24 @@ fn cmd_system_use(cfg: &Config, target: &str) -> i32 {
 }
 
 fn cmd_system(action: SystemAction) -> i32 {
-    let cfg = config::load_config();
-    if let SystemAction::Use { target } = &action {
-        return cmd_system_use(&cfg, target);
+    let mut cfg = config::load_config();
+    match &action {
+        SystemAction::Bypass { merge, overwrite } => {
+            if *merge && *overwrite {
+                println!("--merge 与 --overwrite 只能选一个");
+                return 2;
+            }
+            return cmd_system_bypass(&cfg, *merge, *overwrite);
+        }
+        SystemAction::Use { target, bypass } => {
+            return cmd_system_use(&mut cfg, target, *bypass);
+        }
+        _ => {}
     }
     if !cfg.is_direct() && !require_upstreams(&cfg, "修改系统代理") {
         return 1;
     }
-    let is_on = matches!(&action, SystemAction::On);
+    let is_on = matches!(&action, SystemAction::On { .. });
     if is_on && util::daemon_running().is_none() {
         println!("守护进程未运行，先 pswitch start 或 pswitch install");
         return 1;
@@ -1250,15 +1430,20 @@ fn cmd_system(action: SystemAction) -> i32 {
     }
 
     match action {
-        SystemAction::On => {
-            for args in system_proxy::set_commands(&svc, &host, port) {
-                let _ = system_proxy::networksetup(&args);
+        SystemAction::On { bypass } => {
+            let Some(no_proxy) = resolve_bypass(&mut cfg, &svc, bypass) else {
+                return 1;
+            };
+            if let Err(e) = system_proxy::apply_system_proxy(&svc, &host, port, &no_proxy) {
+                println!("{}", e);
+                return 1;
             }
             println!("系统代理（{}）已指向 {}:{}", svc, host, port);
         }
         SystemAction::Off => {
-            for args in system_proxy::off_commands(&svc) {
-                let _ = system_proxy::networksetup(&args);
+            if let Err(e) = system_proxy::apply_commands(&system_proxy::off_commands(&svc)) {
+                println!("{}", e);
+                return 1;
             }
             println!("系统代理（{}）已关闭", svc);
         }
@@ -1275,12 +1460,16 @@ fn cmd_system(action: SystemAction) -> i32 {
                         .map(|(_, v)| v.clone())
                         .unwrap_or_default()
                 };
-                let state = if get("Enabled") == "Yes" { "开" } else { "关" };
+                let state = if get("Enabled") == "Yes" {
+                    "开"
+                } else {
+                    "关"
+                };
                 println!("  {:<6}{}  {}:{}", kind, state, get("Server"), get("Port"));
             }
         }
         // 上面已经提前返回，这里只是为了穷尽匹配
-        SystemAction::Use { .. } => {}
+        SystemAction::Use { .. } | SystemAction::Bypass { .. } => {}
     }
     0
 }

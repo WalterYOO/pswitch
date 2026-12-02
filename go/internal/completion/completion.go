@@ -91,9 +91,17 @@ _pswitch() {
           ;;
         system)
           if (( CURRENT == 2 )); then
-            _values '动作' on off status use
+            _values '动作' on off status use bypass
           elif [[ $words[2] == use ]] && (( CURRENT == 3 )); then
             _pswitch_upstreams
+          elif [[ $words[2] == bypass ]]; then
+            _values '选项' --merge --overwrite
+          elif [[ $words[2] == on || $words[2] == use ]]; then
+            if [[ ${words[CURRENT-1]} == --bypass ]]; then
+              _values '方式' merge overwrite
+            else
+              _values '选项' --bypass
+            fi
           fi
           ;;
         lan)
@@ -162,10 +170,24 @@ _pswitch() {
             ;;
         system)
             if [[ $COMP_CWORD -eq 2 ]]; then
-                COMPREPLY=($(compgen -W "on off status use" -- "$cur"))
-            elif [[ $COMP_CWORD -eq 3 && ${COMP_WORDS[2]} == use ]]; then
-                names="$(_pswitch_upstreams)"
-                COMPREPLY=($(compgen -W "$names" -- "$cur"))
+                COMPREPLY=($(compgen -W "on off status use bypass" -- "$cur"))
+            elif [[ ${COMP_WORDS[2]} == use ]]; then
+                if [[ ${COMP_WORDS[COMP_CWORD-1]} == --bypass ]]; then
+                    COMPREPLY=($(compgen -W "merge overwrite" -- "$cur"))
+                elif [[ $COMP_CWORD -eq 3 ]]; then
+                    names="$(_pswitch_upstreams)"
+                    COMPREPLY=($(compgen -W "$names --bypass" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "--bypass" -- "$cur"))
+                fi
+            elif [[ ${COMP_WORDS[2]} == bypass ]]; then
+                COMPREPLY=($(compgen -W "--merge --overwrite" -- "$cur"))
+            elif [[ ${COMP_WORDS[2]} == on ]]; then
+                if [[ ${COMP_WORDS[COMP_CWORD-1]} == --bypass ]]; then
+                    COMPREPLY=($(compgen -W "merge overwrite" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "--bypass" -- "$cur"))
+                fi
             fi
             ;;
         test)
@@ -232,8 +254,12 @@ complete -c pswitch -n '__fish_seen_subcommand_from priority; and test (count (c
 complete -c pswitch -n '__fish_seen_subcommand_from priority; and test (count (commandline -opc)) -eq 3' -a '1 2 3 4 5 6 7 8 9 10' -d '位置'
 complete -c pswitch -n '__fish_seen_subcommand_from test' -l timeout -d '超时秒数' -r
 complete -c pswitch -n '__fish_seen_subcommand_from logs' -s n -l lines -d '行数' -r
-complete -c pswitch -n '__fish_seen_subcommand_from system; and test (count (commandline -opc)) -eq 2' -a 'on off status use' -d '动作'
+complete -c pswitch -n '__fish_seen_subcommand_from system; and test (count (commandline -opc)) -eq 2' -a 'on off status use bypass' -d '动作'
 complete -c pswitch -n '__fish_seen_subcommand_from system; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = use' -a '(__pswitch_upstreams)' -d '上游'
+complete -c pswitch -n '__fish_seen_subcommand_from system; and test (commandline -opc)[3] = bypass' -l merge -d '并入系统项'
+complete -c pswitch -n '__fish_seen_subcommand_from system; and test (commandline -opc)[3] = bypass' -l overwrite -d '用系统列表覆盖'
+complete -c pswitch -n '__fish_seen_subcommand_from system; and test (commandline -opc)[3] = on' -l bypass -d '差异处理方式' -xa 'merge overwrite'
+complete -c pswitch -n '__fish_seen_subcommand_from system; and test (commandline -opc)[3] = use' -l bypass -d '差异处理方式' -xa 'merge overwrite'
 complete -c pswitch -n '__fish_seen_subcommand_from lan; and test (count (commandline -opc)) -eq 2' -a 'on off allow deny status' -d '动作'
 complete -c pswitch -n '__fish_seen_subcommand_from lan; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = allow' -l clear -d '清空允许来源'
 complete -c pswitch -n '__fish_seen_subcommand_from completion' -a 'zsh bash fish' -d 'shell'

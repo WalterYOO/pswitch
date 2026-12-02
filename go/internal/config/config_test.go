@@ -135,6 +135,88 @@ func TestPeerAllowed(t *testing.T) {
 	}
 }
 
+func TestNormalizeNoProxy(t *testing.T) {
+	got := NormalizeNoProxy([]string{" 127.0.0.1 ", "", "localhost", "LOCALHOST", "*.local"})
+	want := []string{"127.0.0.1", "localhost", "*.local"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+
+	missing := NoProxyMissing([]string{"localhost", "*.local", "169.254/16"}, []string{"127.0.0.1", "LocalHost"})
+	if len(missing) != 2 || missing[0] != "*.local" || missing[1] != "169.254/16" {
+		t.Fatalf("missing = %v", missing)
+	}
+	union := NoProxyUnion([]string{"127.0.0.1", "localhost"}, []string{"localhost", "*.local"})
+	if NoProxyJoin(union) != "127.0.0.1,localhost,*.local" {
+		t.Fatalf("union = %v", union)
+	}
+}
+
+func TestLoadNoProxy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PSWITCH_HOME", home)
+	path := filepath.Join(home, "config.json")
+
+	// 缺省值
+	if err := os.WriteFile(path, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := NoProxyJoin(Load().NoProxy); got != "127.0.0.1,localhost" {
+		t.Fatalf("default no_proxy = %q", got)
+	}
+
+	// 逗号分隔字符串 + 去重
+	if err := os.WriteFile(path, []byte(`{"no_proxy": " 127.0.0.1, localhost ,LOCALHOST"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := NoProxyJoin(Load().NoProxy); got != "127.0.0.1,localhost" {
+		t.Fatalf("string no_proxy = %q", got)
+	}
+
+	// 显式空数组保持为空，不回落到默认值
+	if err := os.WriteFile(path, []byte(`{"no_proxy": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load().NoProxy; len(got) != 0 {
+		t.Fatalf("empty no_proxy = %v", got)
+	}
+
+	// null / 非法类型回落到默认值，且不影响其它字段
+	for _, payload := range []string{
+		`{"no_proxy": null, "listen": "127.0.0.1:18000"}`,
+		`{"no_proxy": 123, "listen": "127.0.0.1:18000"}`,
+	} {
+		if err := os.WriteFile(path, []byte(payload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c := Load()
+		if got := NoProxyJoin(c.NoProxy); got != "127.0.0.1,localhost" {
+			t.Fatalf("%s: no_proxy = %q", payload, got)
+		}
+		if c.Listen != "127.0.0.1:18000" {
+			t.Fatalf("%s: listen = %q", payload, c.Listen)
+		}
+	}
+
+	// 数组里混有非字符串：过滤掉，而不是让整份配置回退默认值。
+	for _, tt := range []struct{ payload, want string }{
+		{`{"no_proxy": [1, 2]}`, ""},
+		{`{"no_proxy": ["a", 1, "b"]}`, "a,b"},
+	} {
+		if err := os.WriteFile(path, []byte(tt.payload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := NoProxyJoin(Load().NoProxy); got != tt.want {
+			t.Fatalf("%s: no_proxy = %q, want %q", tt.payload, got, tt.want)
+		}
+	}
+}
+
 func TestIsLoopbackHost(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1", "localhost", ""} {
 		if !IsLoopbackHost(host) {

@@ -122,9 +122,13 @@ func usage() {
   test                     经本地端口做真实请求
   logs [-n 行数]           查看最近日志
   install / uninstall      安装/卸载 launchd 开机自启
-  system on|off|status     管理 macOS 系统代理
+  system on [--bypass merge|overwrite]
+                           把 macOS 系统代理指向本地端口
+  system off|status        取消指向本地端口 / 查看系统代理状态
   system use <名字|host:port>
                            把系统代理直接指向某个上游（不经过 pswitch）
+  system bypass [--merge|--overwrite]
+                           查看/导入系统 bypass 列表到 pswitch 配置
   lan on|off|allow|deny|status
                            管理 LAN 监听与来源列表
   completion [zsh|bash|fish]

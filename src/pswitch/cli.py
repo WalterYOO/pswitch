@@ -24,6 +24,7 @@ from .config import (
     is_loopback_host,
     load_config,
     normalize_cidrs,
+    normalize_no_proxy,
     read_json,
     save_config,
     split_hostport,
@@ -558,6 +559,7 @@ def cmd_env(args):
         host = "127.0.0.1"
     proxy = f"http://{host}:{port}"
     socks = f"socks5://{host}:{port}"
+    no_proxy = ",".join(cfg.get("no_proxy") or [])
     for line in (
         f'export http_proxy="{proxy}"',
         f'export https_proxy="{proxy}"',
@@ -565,8 +567,8 @@ def cmd_env(args):
         f'export HTTPS_PROXY="{proxy}"',
         f'export all_proxy="{socks}"',
         f'export ALL_PROXY="{socks}"',
-        'export no_proxy="127.0.0.1,localhost"',
-        'export NO_PROXY="127.0.0.1,localhost"',
+        f'export no_proxy="{no_proxy}"',
+        f'export NO_PROXY="{no_proxy}"',
     ):
         print(line)
     return 0
@@ -681,14 +683,183 @@ def active_network_service():
     return None
 
 
-def _apply_system_proxy(svc, host, port):
-    for cmd in (
+def _valid_bypass_entry(entry):
+    """bypass 项应是一个不含空白的域名 / 通配符 / CIDR。"""
+    if not entry or any(ch.isspace() for ch in entry):
+        return False
+    if any(ch in '()"\',;' for ch in entry):
+        return False
+    return entry.lower() not in ("error", "failed", "null", "none")
+
+
+def _parse_system_bypass(text):
+    """解析 networksetup 输出；遇到错误文本返回 None。"""
+    entries = []
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry:
+            continue
+        low = entry.lower()
+        # 空列表时 networksetup 会输出 "There aren't any bypass domains set on ..."
+        if low.startswith("there ") and "bypass" in low:
+            continue
+        if not _valid_bypass_entry(entry):
+            return None
+        entries.append(entry)
+    return normalize_no_proxy(entries) or []
+
+
+def _get_system_bypass(svc):
+    """读取系统 bypass 列表；读取失败（含错误输出）返回 None。"""
+    try:
+        r = subprocess.run(["networksetup", "-getproxybypassdomains", svc],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    # 无授权 / 非 GUI 会话时，networksetup 可能把错误打到 stdout 且退出码仍为 0，
+    # 也可能写到 stderr；两者都按读取失败处理。
+    if r.returncode != 0 or r.stderr.strip():
+        return None
+    parsed = _parse_system_bypass(r.stdout)
+    return parsed
+
+
+def _no_proxy_missing(system_list, configured):
+    have = {x.lower() for x in configured}
+    return [x for x in system_list if x.lower() not in have]
+
+
+def _no_proxy_union(configured, system_list):
+    return normalize_no_proxy(list(configured) + list(system_list)) or []
+
+
+def _save_no_proxy(cfg, items):
+    old = cfg.get("no_proxy")
+    cfg["no_proxy"] = items
+    try:
+        save_config(cfg)
+        return True
+    except OSError as e:
+        cfg["no_proxy"] = old
+        print(f"保存配置失败: {e}")
+        return False
+
+
+def _resolve_bypass(cfg, svc, mode=None):
+    """对系统 bypass 与 pswitch 配置做差异处理，返回要写入系统的列表。
+
+    mode 为 None 时交互询问；返回 None 表示取消或无法继续。
+    """
+    configured = list(cfg.get("no_proxy") or [])
+    system_list = _get_system_bypass(svc)
+    if system_list is None:
+        if mode == "overwrite":
+            print("无法读取系统 bypass 列表，按 --bypass overwrite 用 pswitch 配置写入")
+            return configured
+        print("无法读取系统 bypass 列表，已中止（不会覆盖系统列表）；"
+              "确认要覆盖可改用 --bypass overwrite")
+        return None
+    extras = _no_proxy_missing(system_list, configured)
+    if not extras:
+        return configured
+
+    print(f"系统 bypass 有 pswitch 未包含的项: {', '.join(extras)}")
+    if mode == "merge":
+        merged = _no_proxy_union(configured, system_list)
+        if not _save_no_proxy(cfg, merged):
+            return None
+        print(f"已并入 pswitch 配置: {', '.join(merged) or '（空）'}")
+        return merged
+    if mode == "overwrite":
+        print("按 pswitch 配置写入，系统独有项将被丢弃")
+        return configured
+    if not sys.stdin.isatty():
+        print("非交互环境：请用 --bypass merge（并入配置）或 "
+              "--bypass overwrite（丢弃系统项）")
+        return None
+
+    print("  [m] 并入 pswitch 配置并应用")
+    print("  [o] 用 pswitch 配置覆盖系统（丢弃上述项）")
+    print("  [c] 取消")
+    while True:
+        try:
+            answer = input("选择 [m/o/c]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if answer in ("m", "merge"):
+            merged = _no_proxy_union(configured, system_list)
+            if not _save_no_proxy(cfg, merged):
+                return None
+            print(f"已并入 pswitch 配置: {', '.join(merged) or '（空）'}")
+            return merged
+        if answer in ("o", "overwrite"):
+            print("按 pswitch 配置写入，系统独有项将被丢弃")
+            return configured
+        if answer in ("c", "cancel", ""):
+            print("已取消")
+            return None
+        print("请输入 m、o 或 c")
+
+
+def _apply_system_proxy(svc, host, port, no_proxy):
+    # 空列表要显式写 Empty，否则 networksetup 不会清掉旧 bypass。
+    bypass = list(no_proxy) or ["Empty"]
+    commands = [
         ["-setwebproxy", svc, host, str(port)],
         ["-setsecurewebproxy", svc, host, str(port)],
         ["-setsocksfirewallproxy", svc, host, str(port)],
-        ["-setproxybypassdomains", svc, "127.0.0.1", "localhost"],
-    ):
-        subprocess.run(["networksetup", *cmd], capture_output=True)
+        ["-setproxybypassdomains", svc, *bypass],
+    ]
+    for cmd in commands:
+        try:
+            r = subprocess.run(["networksetup", *cmd],
+                               capture_output=True, text=True)
+        except OSError as e:
+            print(f"networksetup {' '.join(cmd)} 失败: {e}")
+            return False
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout or "").strip()
+            print(f"networksetup {' '.join(cmd)} 失败" + (f": {detail}" if detail else ""))
+            return False
+    return True
+
+
+def _cmd_system_bypass(cfg, args):
+    if args.merge and args.overwrite:
+        print("--merge 与 --overwrite 只能选一个")
+        return 2
+    svc = active_network_service()
+    if not svc:
+        print("找不到当前活动的网络服务")
+        return 1
+    configured = list(cfg.get("no_proxy") or [])
+    system_list = _get_system_bypass(svc)
+    if system_list is None:
+        print("无法读取系统 bypass 列表")
+        return 1
+
+    if args.merge:
+        merged = _no_proxy_union(configured, system_list)
+        if not _save_no_proxy(cfg, merged):
+            return 1
+        print(f"pswitch no_proxy 已并入系统项: {', '.join(merged) or '（空）'}")
+        print("执行 pswitch system on 让系统代理生效")
+        return 0
+    if args.overwrite:
+        if not _save_no_proxy(cfg, system_list):
+            return 1
+        print(f"pswitch no_proxy 已被系统列表覆盖: {', '.join(system_list) or '（空）'}")
+        print("执行 pswitch system on 让系统代理生效")
+        return 0
+
+    print(f"pswitch no_proxy: {', '.join(configured) or '（空）'}")
+    print(f"系统 bypass（{svc}）: {', '.join(system_list) or '（空）'}")
+    system_only = _no_proxy_missing(system_list, configured)
+    pswitch_only = _no_proxy_missing(configured, system_list)
+    print(f"系统独有: {', '.join(system_only) if system_only else '无'}")
+    print(f"pswitch 独有: {', '.join(pswitch_only) if pswitch_only else '无'}")
+    return 0
 
 
 def _resolve_system_target(cfg, target):
@@ -712,9 +883,9 @@ def _resolve_system_target(cfg, target):
         return None
 
 
-def _cmd_system_use(cfg, target):
+def _cmd_system_use(cfg, target, bypass_mode=None):
     if not target:
-        print("用法: pswitch system use <上游名字|host:port>")
+        print("用法: pswitch system use <上游名字|host:port> [--bypass merge|overwrite]")
         return 2
     resolved = _resolve_system_target(cfg, target)
     if not resolved:
@@ -724,7 +895,11 @@ def _cmd_system_use(cfg, target):
         print("找不到当前活动的网络服务")
         return 1
     host, port = resolved
-    _apply_system_proxy(svc, host, port)
+    no_proxy = _resolve_bypass(cfg, svc, bypass_mode)
+    if no_proxy is None:
+        return 1
+    if not _apply_system_proxy(svc, host, port, no_proxy):
+        return 1
     u = next((x for x in cfg["upstreams"] if x["name"] == target), None)
     if u:
         print(f"系统代理（{svc}）已直接指向上游 {u['name']} ({host}:{port})")
@@ -734,12 +909,31 @@ def _cmd_system_use(cfg, target):
     return 0
 
 
+SYSTEM_USAGE = """用法: pswitch system on [--bypass merge|overwrite]
+      pswitch system off|status
+      pswitch system use <上游名字|host:port> [--bypass merge|overwrite]
+      pswitch system bypass [--merge|--overwrite]"""
+
+SYSTEM_ACTIONS = ("on", "off", "status", "use", "bypass")
+
+
 def cmd_system(args):
     cfg = load_config()
+    if args.action == "bypass":
+        if args.target or args.bypass_mode:
+            print("用法: pswitch system bypass [--merge|--overwrite]")
+            return 2
+        return _cmd_system_bypass(cfg, args)
+    if args.merge or args.overwrite:
+        print("--merge / --overwrite 只适用于 system bypass")
+        return 2
     if args.action == "use":
-        return _cmd_system_use(cfg, args.target)
+        return _cmd_system_use(cfg, args.target, args.bypass_mode)
     if args.target:
         print(f"用法: pswitch system {args.action}")
+        return 2
+    if args.bypass_mode and args.action != "on":
+        print("--bypass 只适用于 system on / system use")
         return 2
     if cfg.get("mode") != "direct" and not require_upstreams(cfg, "修改系统代理"):
         return 1
@@ -762,11 +956,24 @@ def cmd_system(args):
         ["-setsocksfirewallproxystate", svc, "off"],
     ]
     if args.action == "on":
-        _apply_system_proxy(svc, host, port)
+        no_proxy = _resolve_bypass(cfg, svc, args.bypass_mode)
+        if no_proxy is None:
+            return 1
+        if not _apply_system_proxy(svc, host, port, no_proxy):
+            return 1
         print(f"系统代理（{svc}）已指向 {host}:{port}")
     elif args.action == "off":
+        ok = True
         for cmd in offs:
-            subprocess.run(["networksetup", *cmd], capture_output=True)
+            r = subprocess.run(["networksetup", *cmd],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                detail = (r.stderr or r.stdout or "").strip()
+                print(f"networksetup {' '.join(cmd)} 失败"
+                      + (f": {detail}" if detail else ""))
+                ok = False
+        if not ok:
+            return 1
         print(f"系统代理（{svc}）已关闭")
     else:
         for kind, flag in (("HTTP", "-getwebproxy"),
@@ -830,9 +1037,15 @@ def build_parser():
     lg.add_argument("-n", "--lines", type=int, default=30)
 
     sy = sub.add_parser("system", help="管理 macOS 系统代理指向")
-    sy.add_argument("action", choices=["on", "off", "status", "use"])
+    sy.add_argument("action", choices=["on", "off", "status", "use", "bypass"])
     sy.add_argument("target", nargs="?",
                     help="use 的目标：上游名字或 host:port（不经过 pswitch 直接指向上游）")
+    sy.add_argument("--bypass", dest="bypass_mode", choices=["merge", "overwrite"],
+                    help="系统 bypass 有 pswitch 未包含项时如何处理（默认交互询问）")
+    sy.add_argument("--merge", action="store_true",
+                    help="system bypass：把系统项并入 pswitch 配置")
+    sy.add_argument("--overwrite", action="store_true",
+                    help="system bypass：用系统列表覆盖 pswitch 配置")
 
     lan = sub.add_parser(
         "lan", help="管理 LAN 监听（127.0.0.1 ↔ 0.0.0.0）与允许来源")
@@ -866,7 +1079,13 @@ HANDLERS = {
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # 与 Go/Rust 对齐：system 的 action 必须是第一个参数，选项不能写在它前面。
+    if (len(raw) > 1 and raw[0] == "system"
+            and raw[1] not in SYSTEM_ACTIONS and raw[1] not in ("-h", "--help")):
+        print(SYSTEM_USAGE)
+        return 2
+    args = build_parser().parse_args(raw)
     if args.cmd == "serve":
         return serve_main(args.foreground, args.debug)
     if args.cmd == "version":

@@ -59,7 +59,10 @@ type Config struct {
 	// 为空表示只接受本机连接；回环地址始终允许。
 	AllowCIDRs []string `json:"allow_cidrs"`
 	// DenyCIDRs 是拒绝来源（IP 或网段），优先级高于 AllowCIDRs；回环同样不受限。
-	DenyCIDRs []string   `json:"deny_cidrs"`
+	DenyCIDRs []string `json:"deny_cidrs"`
+	// NoProxy 是系统代理与环境变量（no_proxy / NO_PROXY）的绕过列表。
+	// JSON 里也接受逗号分隔的字符串，加载时统一成数组。
+	NoProxy   []string   `json:"no_proxy"`
 	Upstreams []Upstream `json:"upstreams"`
 
 	// extra 保留未知字段，保存时原样写回（与 Python 的 dict.update 行为一致）。
@@ -79,6 +82,7 @@ func Default() Config {
 		ProbeTimeout:        3,
 		AllowCIDRs:          []string{},
 		DenyCIDRs:           []string{},
+		NoProxy:             []string{"127.0.0.1", "localhost"},
 		Upstreams:           []Upstream{},
 	}
 }
@@ -86,18 +90,53 @@ func Default() Config {
 var knownKeys = map[string]struct{}{
 	"listen": {}, "mode": {}, "active": {}, "health_check_interval": {},
 	"connect_timeout": {}, "failover": {}, "probe_url": {}, "probe_timeout": {},
-	"allow_cidrs": {}, "deny_cidrs": {}, "upstreams": {},
+	"allow_cidrs": {}, "deny_cidrs": {}, "no_proxy": {}, "upstreams": {},
 }
 
 // UnmarshalJSON 在默认值之上合并文件内容，并保留未知字段。
 func (c *Config) UnmarshalJSON(data []byte) error {
-	type plain Config
-	base := plain(Default())
-	if err := json.Unmarshal(data, &base); err != nil {
-		return err
-	}
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	// no_proxy 允许写成逗号分隔的字符串，先规范成数组再交给标准解码。
+	// null 或非法类型删除该键，保留默认值（与 Python / Rust 版一致）。
+	if raw, ok := all["no_proxy"]; ok {
+		if strings.TrimSpace(string(raw)) == "null" {
+			delete(all, "no_proxy")
+		} else {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				if b, err := json.Marshal(NormalizeNoProxy(strings.Split(s, ","))); err == nil {
+					all["no_proxy"] = b
+				}
+			} else {
+				// 数组里可能混有非字符串；按 Python / Rust 版过滤掉，而不是整份配置回退默认。
+				var items []json.RawMessage
+				if json.Unmarshal(raw, &items) != nil {
+					delete(all, "no_proxy")
+				} else {
+					list := make([]string, 0, len(items))
+					for _, item := range items {
+						var entry string
+						if json.Unmarshal(item, &entry) == nil {
+							list = append(list, entry)
+						}
+					}
+					if b, err := json.Marshal(NormalizeNoProxy(list)); err == nil {
+						all["no_proxy"] = b
+					}
+				}
+			}
+		}
+	}
+	clean, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	type plain Config
+	base := plain(Default())
+	if err := json.Unmarshal(clean, &base); err != nil {
 		return err
 	}
 	extra := make(map[string]json.RawMessage)
@@ -145,6 +184,55 @@ func (c *Config) normalize() {
 	if c.DenyCIDRs == nil {
 		c.DenyCIDRs = []string{}
 	}
+	c.NoProxy = NormalizeNoProxy(c.NoProxy)
+}
+
+// NormalizeNoProxy 去空白、丢空项并按大小写不敏感去重，保留首次出现的写法。
+func NormalizeNoProxy(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		entry := strings.TrimSpace(item)
+		if entry == "" {
+			continue
+		}
+		key := strings.ToLower(entry)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// NoProxyMissing 返回 system 里有、configured 里没有的项（大小写不敏感）。
+func NoProxyMissing(system, configured []string) []string {
+	have := make(map[string]struct{}, len(configured))
+	for _, item := range configured {
+		have[strings.ToLower(strings.TrimSpace(item))] = struct{}{}
+	}
+	out := make([]string, 0)
+	for _, item := range system {
+		entry := strings.TrimSpace(item)
+		if entry == "" {
+			continue
+		}
+		if _, ok := have[strings.ToLower(entry)]; !ok {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// NoProxyUnion 合并两份列表，保持 configured 的顺序，system 中新增项追加在后。
+func NoProxyUnion(configured, system []string) []string {
+	return NormalizeNoProxy(append(append([]string{}, configured...), system...))
+}
+
+// NoProxyJoin 把列表拼成 no_proxy 环境变量的逗号分隔形式。
+func NoProxyJoin(items []string) string {
+	return strings.Join(items, ",")
 }
 
 // Home 返回配置目录，可用 PSWITCH_HOME 覆盖。

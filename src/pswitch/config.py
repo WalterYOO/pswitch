@@ -32,8 +32,34 @@ DEFAULT_CONFIG = {
     "allow_cidrs": [],
     # 拒绝来源（IP 或网段），优先级高于 allow_cidrs；回环地址同样不受限制。
     "deny_cidrs": [],
+    # 系统代理与环境变量（no_proxy / NO_PROXY）的绕过列表。
+    # 也接受逗号分隔的字符串写法；保存时统一成数组。
+    "no_proxy": ["127.0.0.1", "localhost"],
     "upstreams": [],
 }
+
+
+def normalize_no_proxy(value):
+    """把 list 或逗号分隔字符串规范成去重后的列表（大小写不敏感）。"""
+    if isinstance(value, str):
+        items = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        items = value
+    else:
+        return None
+    out, seen = [], set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        entry = item.strip()
+        if not entry:
+            continue
+        key = entry.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
 
 
 def split_hostport(s):
@@ -71,6 +97,11 @@ def load_config():
     raw = read_json(CONFIG_PATH) or {}
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     cfg.update(raw)
+    normalized = normalize_no_proxy(cfg.get("no_proxy"))
+    cfg["no_proxy"] = (
+        normalized if normalized is not None
+        else list(DEFAULT_CONFIG["no_proxy"])
+    )
     cfg["upstreams"] = [
         # 缺少 enabled 字段（旧配置）视为启用；只有显式 false 才算禁用
         {"name": u["name"], "addr": u["addr"], "enabled": u.get("enabled") is not False}

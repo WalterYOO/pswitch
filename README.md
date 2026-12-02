@@ -86,6 +86,8 @@ pswitch env             # 打印代理环境变量
 pswitch system on       # 系统代理 -> 本地端口 127.0.0.1:17000
 pswitch system use office    # 系统代理 -> 直接指向 office 的地址（不经过 pswitch）
 pswitch system use 10.0.0.8:8080   # 也可以直接给 host:port
+pswitch system bypass   # 对比系统与 pswitch 的 bypass 列表
+pswitch system bypass --merge   # 把系统独有项并入 pswitch 的 no_proxy 配置
 pswitch lan on 192.168.3.0/24   # 允许局域网访问，只放行这个网段
 pswitch lan allow 10.0.0.8      # 覆盖允许来源（本机回环始终允许）
 pswitch lan deny 192.168.3.66   # 从允许网段里再排除某个地址
@@ -111,8 +113,10 @@ pswitch version         # 查看当前版本号
 | `test` | 经本地端口请求 gstatic 的 204 接口 |
 | `logs [-n 行数]` | 查看日志（`~/.config/proxy_switch/pswitch.log`） |
 | `install` / `uninstall` | 安装/卸载 launchd 开机自启 |
-| `system on\|off\|status` | 把 macOS 系统代理指向/取消指向本地端口 |
-| `system use <名\|host:port>` | 把系统代理直接指向某个上游（不经过 pswitch；`system on` 可切回本地端口） |
+| `system on [--bypass merge\|overwrite]` | 把 macOS 系统代理指向本地端口；会对比系统 bypass 与配置，`--bypass` 用于非交互处理差异 |
+| `system off` / `system status` | 取消指向本地端口 / 查看系统代理状态 |
+| `system use <名\|host:port> [--bypass merge\|overwrite]` | 把系统代理直接指向某个上游（不经过 pswitch；`system on` 可切回本地端口） |
+| `system bypass [--merge\|--overwrite]` | 查看系统与 pswitch 的 bypass 列表；`--merge` 并入配置，`--overwrite` 用系统列表覆盖配置 |
 | `lan on [IP\|网段...]` | 切到 `0.0.0.0` 监听，可同时覆盖允许来源；没有白名单时拒绝开启 |
 | `lan off` | 切回 `127.0.0.1`，只有本机能连接 |
 | `lan allow [IP\|网段...]` | 查看/覆盖允许来源；`--clear` 清空；本机回环始终允许 |
@@ -159,6 +163,7 @@ pswitch completion --uninstall    # 移除（省略 shell 时清理全部）
   "probe_timeout": 3,
   "allow_cidrs": [],
   "deny_cidrs": [],
+  "no_proxy": ["127.0.0.1", "localhost"],
   "upstreams": []
 }
 ```
@@ -171,6 +176,10 @@ pswitch completion --uninstall    # 移除（省略 shell 时清理全部）
   `pswitch lan allow ...` 维护，不建议手改。
 - `deny_cidrs` 是拒绝来源，优先级高于 `allow_cidrs`：先命中 deny 就断开，再按
   allow 放行。回环地址不受这两个列表限制。用 `pswitch lan deny ...` 维护。
+- `no_proxy` 是绕过列表，`pswitch env` 会输出成 `no_proxy` / `NO_PROXY`，
+  `pswitch system on|use` 会写入 macOS 系统代理的 bypass 列表。写成数组或
+  逗号分隔字符串都可以；加载时自动去空白、去重。用 `pswitch system bypass`
+  查看与系统列表的差异，`--merge` / `--overwrite` 可从系统列表导入。
 - **LAN 监听没有认证**：`allow_cidrs` / `deny_cidrs` 是访问控制，按来源 IP / 网段放行
   或拒绝。除非明确知道风险，不要配置 `0.0.0.0/0` 之类的全放行网段。
 - `mode: auto` 时按 `upstreams` 顺序取第一个探活通过的；`mode: manual` 时固定 `active`。
@@ -255,6 +264,13 @@ python bench/bench.py all --impl rust
 - `pswitch system use` 会让系统代理直接连上游，绕过本地转发：此时 `pswitch use`、
   auto 选路和故障转移都不生效，上游挂了就直接断网。切回本地端口用 `pswitch system on`。
 - 手动 `use <名字>` 的语义是“钉死”；要自动避开坏上游就用 `use auto`。
-- `no_proxy` 里保留 `127.0.0.1,localhost`，否则访问本地服务可能被绕一圈。
+- `no_proxy` 由配置文件的 `no_proxy` 数组控制（默认 `127.0.0.1,localhost`；也接受
+  逗号分隔字符串），同时用于 `pswitch env` 和系统代理的 bypass 列表。改完后
+  重新执行 `pswitch system on` 才会写入系统。
+- `pswitch system on` / `system use` 发现系统 bypass 里有 pswitch 未包含的项时会
+  询问：并入配置、用 pswitch 覆盖、或取消。脚本/非交互场景用
+  `--bypass merge` 或 `--bypass overwrite`，否则会直接报错退出。询问中按 Ctrl-C
+  会直接终止且不会写入系统代理；要正常取消请输入 `c`。
+- 系统里保留 `127.0.0.1,localhost` 这类本地项仍是必要的，否则访问本地服务可能被绕一圈。
 - 从源码目录执行 `python -m pswitch` 时，注意不要与旧版的 `pswitch.py` 同名冲突；
   正常使用安装后的 `pswitch` 命令即可。
