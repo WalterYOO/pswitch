@@ -1,6 +1,6 @@
 //! pswitch 命令行接口。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, Stdio};
@@ -86,6 +86,11 @@ enum Cmd {
         #[command(subcommand)]
         action: LanAction,
     },
+    /// 查看或修改 no_proxy 绕过列表
+    NoProxy {
+        #[command(subcommand)]
+        action: Option<NoProxyAction>,
+    },
     /// 安装 shell 补全（默认按 $SHELL 识别）
     Completion {
         /// 目标 shell：zsh | bash | fish
@@ -128,6 +133,20 @@ enum LanAction {
     Status,
 }
 
+#[derive(Subcommand)]
+enum NoProxyAction {
+    /// 查看当前 no_proxy
+    List,
+    /// 追加项（已存在则跳过）
+    Add { entries: Vec<String> },
+    /// 删除项（大小写不敏感）
+    Remove { entries: Vec<String> },
+    /// 覆盖为给定项（至少一个）
+    Set { entries: Vec<String> },
+    /// 清空 no_proxy
+    Clear,
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum BypassMode {
     /// 把系统独有项并入 pswitch 配置后应用
@@ -168,6 +187,11 @@ enum SystemAction {
 }
 
 pub fn run() -> u8 {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if no_proxy_rejects_separator(&raw) {
+        eprintln!("{}", NO_PROXY_USAGE);
+        return 2;
+    }
     let cli = Cli::parse();
     let code = match cli.cmd {
         Cmd::Serve { foreground, debug } => serve(foreground, debug),
@@ -221,6 +245,7 @@ fn dispatch(cmd: Cmd) -> i32 {
         Cmd::Logs { lines } => cmd_logs(lines),
         Cmd::System { action } => cmd_system(action),
         Cmd::Lan { action } => cmd_lan(action),
+        Cmd::NoProxy { action } => cmd_no_proxy(action),
         Cmd::Completion { .. } => 0,
     }
 }
@@ -1002,6 +1027,165 @@ fn apply_listen(cfg: &Config, new_listen: &str) -> i32 {
 // 其他命令
 // --------------------------------------------------------------------------
 
+/// `--` 只允许出现在 add/remove/set 的项列表里并被忽略。
+fn no_proxy_rejects_separator(raw: &[String]) -> bool {
+    if raw.first().map(String::as_str) != Some("no-proxy") {
+        return false;
+    }
+    let rest = &raw[1..];
+    let Some(first) = rest.first() else {
+        return false;
+    };
+    if first == "--" {
+        return true;
+    }
+    if first == "-h" || first == "--help" {
+        return false;
+    }
+    matches!(first.as_str(), "list" | "clear") && rest[1..].iter().any(|a| a == "--")
+}
+
+const NO_PROXY_USAGE: &str = "用法: pswitch no-proxy [list]
+      pswitch no-proxy add <项...>
+      pswitch no-proxy remove <项...>
+      pswitch no-proxy set <项...>
+      pswitch no-proxy clear";
+
+/// 把命令行参数拆成 no_proxy 项：支持逗号分隔，拒绝空白。
+fn parse_no_proxy_entries(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut entries = Vec::new();
+    for arg in raw {
+        for part in arg.split(',') {
+            let entry = part.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if entry.chars().any(char::is_whitespace) {
+                return Err(format!("no_proxy 项不能包含空白: {:?}", entry));
+            }
+            if entry.starts_with('-') {
+                return Err(format!("no_proxy 项不能以 - 开头: {:?}", entry));
+            }
+            entries.push(entry.to_string());
+        }
+    }
+    Ok(config::normalize_no_proxy(entries.iter().map(String::as_str)))
+}
+
+/// 按大小写不敏感删除，返回保留项与被删除项。
+fn remove_no_proxy(current: &[String], entries: &[String]) -> (Vec<String>, Vec<String>) {
+    let keys: HashSet<String> = entries.iter().map(|e| e.to_lowercase()).collect();
+    let mut kept = Vec::new();
+    let mut removed = Vec::new();
+    for entry in current {
+        if keys.contains(&entry.to_lowercase()) {
+            removed.push(entry.clone());
+        } else {
+            kept.push(entry.clone());
+        }
+    }
+    (kept, removed)
+}
+
+fn print_no_proxy(items: &[String]) {
+    let text = if items.is_empty() {
+        "（空）".to_string()
+    } else {
+        items.join(", ")
+    };
+    println!("pswitch no_proxy: {}", text);
+}
+
+fn cmd_no_proxy(action: Option<NoProxyAction>) -> i32 {
+    let (action, raw): (&str, Vec<String>) = match action.unwrap_or(NoProxyAction::List) {
+        NoProxyAction::List => ("list", Vec::new()),
+        NoProxyAction::Clear => ("clear", Vec::new()),
+        NoProxyAction::Add { entries } => ("add", entries),
+        NoProxyAction::Remove { entries } => ("remove", entries),
+        NoProxyAction::Set { entries } => ("set", entries),
+    };
+    let entries = match parse_no_proxy_entries(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 2;
+        }
+    };
+    if matches!(action, "add" | "remove" | "set") && entries.is_empty() {
+        eprintln!("{}", NO_PROXY_USAGE);
+        return 2;
+    }
+
+    let mut cfg = config::load_config();
+    let current = cfg.no_proxy.clone();
+    if action == "list" {
+        print_no_proxy(&current);
+        return 0;
+    }
+
+    let current_keys: HashSet<String> = current.iter().map(|e| e.to_lowercase()).collect();
+    let next = match action {
+        "clear" => {
+            println!("已清空 no_proxy");
+            Vec::new()
+        }
+        "set" => {
+            println!("已设置: {}", entries.join(", "));
+            entries
+        }
+        "add" => {
+            let added: Vec<String> = entries
+                .iter()
+                .filter(|e| !current_keys.contains(&e.to_lowercase()))
+                .cloned()
+                .collect();
+            let existing: Vec<String> = entries
+                .iter()
+                .filter(|e| current_keys.contains(&e.to_lowercase()))
+                .cloned()
+                .collect();
+            if !added.is_empty() {
+                println!("已添加: {}", added.join(", "));
+            }
+            if !existing.is_empty() {
+                println!("已存在: {}", existing.join(", "));
+            }
+            config::no_proxy_union(&current, &entries)
+        }
+        _ => {
+            let (next, removed) = remove_no_proxy(&current, &entries);
+            let missing: Vec<String> = entries
+                .iter()
+                .filter(|e| !current_keys.contains(&e.to_lowercase()))
+                .cloned()
+                .collect();
+            if !removed.is_empty() {
+                println!("已移除: {}", removed.join(", "));
+            }
+            if !missing.is_empty() {
+                println!("未找到: {}", missing.join(", "));
+            }
+            next
+        }
+    };
+
+    let changed = next != current;
+    if changed {
+        cfg.no_proxy = next.clone();
+        if let Err(e) = config::save_config(&cfg) {
+            println!("保存配置失败: {}", e);
+            return 1;
+        }
+    } else {
+        println!("配置未变化");
+    }
+    print_no_proxy(&next);
+    if changed {
+        println!("提示: 执行 pswitch system on 写入系统代理 bypass（删除项需确认或用 --bypass overwrite）");
+    }
+    0
+}
+
 fn cmd_env() -> i32 {
     let cfg = config::load_config();
     let (mut host, port) = match util::split_hostport(&cfg.listen) {
@@ -1472,4 +1656,62 @@ fn cmd_system(action: SystemAction) -> i32 {
         SystemAction::Use { .. } | SystemAction::Bypass { .. } => {}
     }
     0
+}
+
+#[cfg(test)]
+mod no_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn parse_splits_trims_and_dedupes() {
+        let got = parse_no_proxy_entries(&[
+            "*.corp.example,10.0.0.0/8".to_string(),
+            " localhost ".to_string(),
+            "LOCALHOST".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(got, vec!["*.corp.example", "10.0.0.0/8", "localhost"]);
+    }
+
+    #[test]
+    fn parse_rejects_inner_whitespace() {
+        assert!(parse_no_proxy_entries(&["bad entry".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parse_rejects_leading_dash() {
+        assert!(parse_no_proxy_entries(&["--help".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parse_skips_empty_parts() {
+        let got = parse_no_proxy_entries(&[",,a,,".to_string(), " , ".to_string()]).unwrap();
+        assert_eq!(got, vec!["a"]);
+    }
+
+    #[test]
+    fn separator_rules() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(no_proxy_rejects_separator(&args(&["no-proxy", "--", "clear"])));
+        assert!(no_proxy_rejects_separator(&args(&["no-proxy", "clear", "--"])));
+        assert!(no_proxy_rejects_separator(&args(&["no-proxy", "list", "--"])));
+        assert!(no_proxy_rejects_separator(&args(&["no-proxy", "--"])));
+        assert!(!no_proxy_rejects_separator(&args(&["no-proxy", "add", "--", "a"])));
+        assert!(!no_proxy_rejects_separator(&args(&["no-proxy", "--help"])));
+        assert!(!no_proxy_rejects_separator(&args(&["system", "on"])));
+    }
+
+    #[test]
+    fn remove_is_case_insensitive() {
+        let (kept, removed) = remove_no_proxy(
+            &[
+                "127.0.0.1".to_string(),
+                "localhost".to_string(),
+                "*.corp.example".to_string(),
+            ],
+            &["LOCALHOST".to_string(), "missing".to_string()],
+        );
+        assert_eq!(kept, vec!["127.0.0.1", "*.corp.example"]);
+        assert_eq!(removed, vec!["localhost"]);
+    }
 }

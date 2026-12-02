@@ -7,6 +7,17 @@
 0.1.5 及更早版本没有独立的变更文件，可查看 git 历史与
 [tags](https://github.com/WalterYOO/pswitch/tags)。
 
+## [0.1.11] - 2026-12-02
+
+三份实现（Python / Go / Rust）统一发布 0.1.11。
+
+### 新增
+
+- **`pswitch no-proxy [list|add|remove|set|clear]`**：在命令行查看和修改
+  `no_proxy` 绕过列表，支持一次给多个项及逗号分隔；增删按大小写不敏感去重，
+  修改后提示执行 `pswitch system on` 写入系统代理 bypass。`pswitch env` 会立即
+  反映新列表。此前只能手工编辑 `config.json`。
+
 ## [0.1.10] - 2026-12-02
 
 三份实现（Python / Go / Rust）统一发布 0.1.10。

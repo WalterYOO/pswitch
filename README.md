@@ -83,6 +83,7 @@ pswitch priority office 1   # 把 office 提到最高优先级
 pswitch list            # 列出全部上游
 pswitch test            # 经本地端口发真实请求验证
 pswitch env             # 打印代理环境变量
+pswitch no-proxy add '*.corp.example' 10.0.0.0/8  # 修改绕过列表
 pswitch system on       # 系统代理 -> 本地端口 127.0.0.1:17000
 pswitch system use office    # 系统代理 -> 直接指向 office 的地址（不经过 pswitch）
 pswitch system use 10.0.0.8:8080   # 也可以直接给 host:port
@@ -110,6 +111,7 @@ pswitch version         # 查看当前版本号
 | `enable <名>` / `disable <名>` | 临时启用/禁用某个上游：配置保留，禁用后不参与 `use`、auto 选路和故障转移 |
 | `priority [<名> [位置]]` | 查看优先级顺序；给出名字和位置则把该上游移到该位置（1 = 最高） |
 | `env` | 打印代理环境变量 |
+| `no-proxy [list\|add\|remove\|set\|clear] [项...]` | 查看/修改 pswitch 的 `no_proxy` 绕过列表；支持逗号分隔，修改后执行 `pswitch system on` 写入系统 |
 | `test` | 经本地端口请求 gstatic 的 204 接口 |
 | `logs [-n 行数]` | 查看日志（`~/.config/proxy_switch/pswitch.log`） |
 | `install` / `uninstall` | 安装/卸载 launchd 开机自启 |
@@ -178,8 +180,9 @@ pswitch completion --uninstall    # 移除（省略 shell 时清理全部）
   allow 放行。回环地址不受这两个列表限制。用 `pswitch lan deny ...` 维护。
 - `no_proxy` 是绕过列表，`pswitch env` 会输出成 `no_proxy` / `NO_PROXY`，
   `pswitch system on|use` 会写入 macOS 系统代理的 bypass 列表。写成数组或
-  逗号分隔字符串都可以；加载时自动去空白、去重。用 `pswitch system bypass`
-  查看与系统列表的差异，`--merge` / `--overwrite` 可从系统列表导入。
+  逗号分隔字符串都可以；加载时自动去空白、去重。用 `pswitch no-proxy`
+  查看/增删，或用 `pswitch system bypass` 查看与系统列表的差异、`--merge` /
+  `--overwrite` 从系统列表导入。改完后执行 `pswitch system on` 写入系统。
 - **LAN 监听没有认证**：`allow_cidrs` / `deny_cidrs` 是访问控制，按来源 IP / 网段放行
   或拒绝。除非明确知道风险，不要配置 `0.0.0.0/0` 之类的全放行网段。
 - `mode: auto` 时按 `upstreams` 顺序取第一个探活通过的；`mode: manual` 时固定 `active`。

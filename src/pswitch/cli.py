@@ -552,6 +552,112 @@ def cmd_completion(args):
                           uninstall_mode=args.uninstall)
 
 
+def _no_proxy_rejects_separator(raw):
+    """`--` 只允许出现在 add/remove/set 的项列表里并被忽略。"""
+    if not raw or raw[0] != "no-proxy" or len(raw) < 2:
+        return False
+    rest = raw[1:]
+    if rest[0] == "--":
+        return True
+    if rest[0] in ("-h", "--help"):
+        return False
+    if rest[0] in ("list", "clear"):
+        return "--" in rest[1:]
+    return False
+
+
+NO_PROXY_USAGE = """用法: pswitch no-proxy [list]
+      pswitch no-proxy add <项...>
+      pswitch no-proxy remove <项...>
+      pswitch no-proxy set <项...>
+      pswitch no-proxy clear"""
+
+
+def _parse_no_proxy_entries(raw):
+    """把命令行参数拆成 no_proxy 项：支持逗号分隔，拒绝空白。"""
+    entries = []
+    for arg in raw:
+        for part in arg.split(","):
+            entry = part.strip()
+            if not entry:
+                continue
+            if any(ch.isspace() for ch in entry):
+                raise ValueError(f"no_proxy 项不能包含空白: {entry!r}")
+            if entry.startswith("-"):
+                raise ValueError(f"no_proxy 项不能以 - 开头: {entry!r}")
+            entries.append(entry)
+    return normalize_no_proxy(entries)
+
+
+def _remove_no_proxy(current, entries):
+    keys = {entry.lower() for entry in entries}
+    removed = [entry for entry in current if entry.lower() in keys]
+    kept = [entry for entry in current if entry.lower() not in keys]
+    return kept, removed
+
+
+def _print_no_proxy(items):
+    print(f"pswitch no_proxy: {', '.join(items) or '（空）'}")
+
+
+def cmd_no_proxy(args):
+    cfg = load_config()
+    action = getattr(args, "np_action", None) or "list"
+    raw = list(getattr(args, "entries", None) or [])
+    if action in ("list", "clear") and raw:
+        print(NO_PROXY_USAGE, file=sys.stderr)
+        return 2
+    if action in ("add", "remove", "set") and not raw:
+        print(NO_PROXY_USAGE, file=sys.stderr)
+        return 2
+    try:
+        entries = _parse_no_proxy_entries(raw)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if action in ("add", "remove", "set") and not entries:
+        print(NO_PROXY_USAGE, file=sys.stderr)
+        return 2
+
+    current = list(cfg.get("no_proxy") or [])
+    if action == "list":
+        _print_no_proxy(current)
+        return 0
+
+    current_keys = {entry.lower() for entry in current}
+    if action == "clear":
+        next_items = []
+        print("已清空 no_proxy")
+    elif action == "set":
+        next_items = entries
+        print(f"已设置: {', '.join(entries)}")
+    elif action == "add":
+        added = [entry for entry in entries if entry.lower() not in current_keys]
+        existing = [entry for entry in entries if entry.lower() in current_keys]
+        next_items = normalize_no_proxy(current + entries)
+        if added:
+            print(f"已添加: {', '.join(added)}")
+        if existing:
+            print(f"已存在: {', '.join(existing)}")
+    else:  # remove
+        next_items, removed = _remove_no_proxy(current, entries)
+        missing = [entry for entry in entries if entry.lower() not in current_keys]
+        if removed:
+            print(f"已移除: {', '.join(removed)}")
+        if missing:
+            print(f"未找到: {', '.join(missing)}")
+
+    if next_items == current:
+        print("配置未变化")
+    else:
+        if not _save_no_proxy(cfg, next_items):
+            return 1
+    _print_no_proxy(next_items)
+    if next_items != current:
+        print("提示: 执行 pswitch system on 写入系统代理 bypass（删除项需确认或用 --bypass overwrite）")
+    return 0
+
+
 def cmd_env(args):
     cfg = load_config()
     host, port = split_hostport(cfg["listen"])
@@ -1036,6 +1142,17 @@ def build_parser():
     lg = sub.add_parser("logs", help="查看最近日志")
     lg.add_argument("-n", "--lines", type=int, default=30)
 
+    npr = sub.add_parser("no-proxy", help="查看或修改 no_proxy 绕过列表")
+    npr.set_defaults(np_action=None, entries=[])
+    np_sub = npr.add_subparsers(dest="np_action")
+    np_sub.add_parser("list", help="查看当前 no_proxy")
+    for name, text in (("add", "追加项（已存在则跳过）"),
+                       ("remove", "删除项（大小写不敏感）"),
+                       ("set", "覆盖为给定项（至少一个）")):
+        np_item = np_sub.add_parser(name, help=text)
+        np_item.add_argument("entries", nargs="+", metavar="项")
+    np_sub.add_parser("clear", help="清空 no_proxy")
+
     sy = sub.add_parser("system", help="管理 macOS 系统代理指向")
     sy.add_argument("action", choices=["on", "off", "status", "use", "bypass"])
     sy.add_argument("target", nargs="?",
@@ -1071,7 +1188,7 @@ HANDLERS = {
     "status": cmd_status, "use": cmd_use, "list": cmd_list,
     "add": cmd_add, "remove": cmd_remove,
     "enable": cmd_enable, "disable": cmd_disable, "priority": cmd_priority,
-    "env": cmd_env,
+    "env": cmd_env, "no-proxy": cmd_no_proxy,
     "test": cmd_test, "logs": cmd_logs,
     "install": cmd_install, "uninstall": cmd_uninstall,
     "system": cmd_system, "lan": cmd_lan, "version": cmd_version,
@@ -1084,6 +1201,9 @@ def main(argv=None):
     if (len(raw) > 1 and raw[0] == "system"
             and raw[1] not in SYSTEM_ACTIONS and raw[1] not in ("-h", "--help")):
         print(SYSTEM_USAGE)
+        return 2
+    if _no_proxy_rejects_separator(raw):
+        print(NO_PROXY_USAGE, file=sys.stderr)
         return 2
     args = build_parser().parse_args(raw)
     if args.cmd == "serve":

@@ -86,6 +86,8 @@ func Main(argv []string) int {
 		return cmdDisable(args)
 	case "env":
 		return cmdEnv(args)
+	case "no-proxy":
+		return cmdNoProxy(args)
 	case "test":
 		return cmdTest(args)
 	case "logs":
@@ -119,6 +121,8 @@ func usage() {
   enable / disable <名>    临时启用/禁用上游
   priority [<名> [位置]]   查看/调整 auto 选路顺序
   env                      打印代理环境变量
+  no-proxy [list|add|remove|set|clear]
+                           查看/修改 no_proxy 绕过列表
   test                     经本地端口做真实请求
   logs [-n 行数]           查看最近日志
   install / uninstall      安装/卸载 launchd 开机自启

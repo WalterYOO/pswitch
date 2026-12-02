@@ -47,6 +47,7 @@ _pswitch() {
     'enable:启用上游 <名字>'
     'disable:禁用上游 <名字>'
     'env:打印应设置的代理环境变量'
+    'no-proxy:查看/修改 no_proxy 绕过列表'
     'test:经本地端口做一次真实请求'
     'logs:查看最近日志'
     'install:安装为 launchd 开机自启'
@@ -72,6 +73,9 @@ _pswitch() {
         use)
           _pswitch_upstreams
           _values '特殊目标' auto direct
+          ;;
+        no-proxy)
+          _values '动作' list add remove set clear
           ;;
         remove|enable|disable)
           _pswitch_upstreams
@@ -147,7 +151,7 @@ _pswitch() {
     done
 
     if [[ -z "$cmd" ]]; then
-        COMPREPLY=($(compgen -W "start stop restart status use list add remove priority enable disable env test logs install uninstall system lan completion version" -- "$cur"))
+        COMPREPLY=($(compgen -W "start stop restart status use list add remove priority enable disable env no-proxy test logs install uninstall system lan completion version" -- "$cur"))
         return
     fi
 
@@ -155,6 +159,9 @@ _pswitch() {
         use)
             names="$(_pswitch_upstreams)"
             COMPREPLY=($(compgen -W "auto direct $names" -- "$cur"))
+            ;;
+        no-proxy)
+            COMPREPLY=($(compgen -W "list add remove set clear" -- "$cur"))
             ;;
         remove|enable|disable)
             names="$(_pswitch_upstreams)"
@@ -237,6 +244,7 @@ complete -c pswitch -n '__fish_use_subcommand' -a priority -d '查看/调整 aut
 complete -c pswitch -n '__fish_use_subcommand' -a enable -d '启用上游 <名字>'
 complete -c pswitch -n '__fish_use_subcommand' -a disable -d '禁用上游 <名字>'
 complete -c pswitch -n '__fish_use_subcommand' -a env -d '打印应设置的代理环境变量'
+complete -c pswitch -n '__fish_use_subcommand' -a no-proxy -d '查看/修改 no_proxy 绕过列表'
 complete -c pswitch -n '__fish_use_subcommand' -a test -d '经本地端口做一次真实请求'
 complete -c pswitch -n '__fish_use_subcommand' -a logs -d '查看最近日志'
 complete -c pswitch -n '__fish_use_subcommand' -a install -d '安装为 launchd 开机自启'
@@ -249,6 +257,7 @@ complete -c pswitch -n '__fish_use_subcommand' -a version -d '查看版本号'
 # 参数补全
 complete -c pswitch -n '__fish_seen_subcommand_from use' -a '(__pswitch_upstreams)' -d '上游'
 complete -c pswitch -n '__fish_seen_subcommand_from use' -a 'auto direct' -d '出口'
+complete -c pswitch -n '__fish_seen_subcommand_from no-proxy; and test (count (commandline -opc)) -eq 2' -a 'list add remove set clear' -d '动作'
 complete -c pswitch -n '__fish_seen_subcommand_from remove enable disable' -a '(__pswitch_upstreams)' -d '上游'
 complete -c pswitch -n '__fish_seen_subcommand_from priority; and test (count (commandline -opc)) -eq 2' -a '(__pswitch_upstreams)' -d '上游'
 complete -c pswitch -n '__fish_seen_subcommand_from priority; and test (count (commandline -opc)) -eq 3' -a '1 2 3 4 5 6 7 8 9 10' -d '位置'
