@@ -7,6 +7,23 @@
 0.1.5 及更早版本没有独立的变更文件，可查看 git 历史与
 [tags](https://github.com/WalterYOO/pswitch/tags)。
 
+## [0.1.12] - 2026-12-30
+
+三份实现（Python / Go / Rust）统一版本号 0.1.12；本次为 Rust 版双平台适配。
+
+### 新增
+
+- **Rust 版 Linux/GNOME 系统代理支持**：`system on|off|status|use|bypass` 在
+  Ubuntu/GNOME 下改走 `gsettings` 的 `org.gnome.system.proxy`（`mode`、
+  http/https/socks 的 host/port、`ignore-hosts`），macOS 仍使用 `networksetup`；
+  系统 bypass 差异询问、`--bypass merge|overwrite` 与 `system use` 行为两平台一致。
+  缺少 `DBUS_SESSION_BUS_ADDRESS` 时自动回退到 `/run/user/<uid>/bus`。
+  `install` / `uninstall` 仍仅支持 macOS launchd。
+
+### 文档
+
+- 根目录与 Rust 版 README 补充说明 Linux/GNOME 系统代理支持范围。
+
 ## [0.1.11] - 2026-12-02
 
 三份实现（Python / Go / Rust）统一发布 0.1.11。

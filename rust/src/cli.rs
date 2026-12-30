@@ -76,7 +76,7 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 30)]
         lines: usize,
     },
-    /// 管理 macOS 系统代理指向
+    /// 管理系统代理指向（macOS networksetup / Linux GNOME gsettings）
     System {
         #[command(subcommand)]
         action: SystemAction,

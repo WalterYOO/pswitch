@@ -13,7 +13,8 @@ install -m 755 rust/target/release/pswitch ~/.local/bin/pswitch
 ```
 
 要求 Rust 1.82+（用到了 `Option::is_none_or`）；在 macOS（launchd / networksetup）
-上开发与测试。
+上开发与测试，Linux/GNOME 下支持经 `gsettings` 操作 `system on|off|status|use|bypass`
+（`install` / `uninstall` 仍仅支持 macOS launchd）。
 
 ## 功能对齐
 
@@ -27,7 +28,8 @@ install -m 755 rust/target/release/pswitch ~/.local/bin/pswitch
 | `direct` 模式 | 自带 HTTP CONNECT / 普通 HTTP / SOCKS5（无认证）代理 |
 | 配置热重载 | 每条 CLI 命令发 SIGHUP，守护进程立即重载并重新选路 |
 | `test` / `env` / `logs` | 真实请求验证、环境变量、日志 |
-| `install` / `uninstall` / `system on\|off\|status` | macOS 开机自启 / 系统代理 |
+| `install` / `uninstall` | macOS 开机自启（launchd） |
+| `system on\|off\|status` | 系统代理指向本地端口：macOS networksetup / Linux GNOME gsettings |
 | `system use <名字\|host:port>` | 系统代理直接指向某个上游（不经过 pswitch） |
 | `lan on\|off\|allow\|deny\|status` | LAN 监听切换与来源 IP / 网段白名单、黑名单（回环始终允许） |
 | `completion [zsh\|bash\|fish]` | 安装 shell 补全（`--print` / `--uninstall`） |

@@ -1,0 +1,2 @@
+# README / CHANGELOG / Rust CLI 中已有的 RFC1918 文档与测试示例，非真实凭据或内网主机
+^(README\.md|CHANGELOG\.md|rust/src/cli\.rs):[0-9]+:.*(192\.168\.3\.|10\.0\.0\.|192\.168\.212\.21:17090)

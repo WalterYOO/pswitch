@@ -115,7 +115,7 @@ pswitch version         # 查看当前版本号
 | `test` | 经本地端口请求 gstatic 的 204 接口 |
 | `logs [-n 行数]` | 查看日志（`~/.config/proxy_switch/pswitch.log`） |
 | `install` / `uninstall` | 安装/卸载 launchd 开机自启 |
-| `system on [--bypass merge\|overwrite]` | 把 macOS 系统代理指向本地端口；会对比系统 bypass 与配置，`--bypass` 用于非交互处理差异 |
+| `system on [--bypass merge\|overwrite]` | 把系统代理指向本地端口（macOS networksetup / Linux GNOME gsettings）；会对比系统 bypass 与配置，`--bypass` 用于非交互处理差异 |
 | `system off` / `system status` | 取消指向本地端口 / 查看系统代理状态 |
 | `system use <名\|host:port> [--bypass merge\|overwrite]` | 把系统代理直接指向某个上游（不经过 pswitch；`system on` 可切回本地端口） |
 | `system bypass [--merge\|--overwrite]` | 查看系统与 pswitch 的 bypass 列表；`--merge` 并入配置，`--overwrite` 用系统列表覆盖配置 |
@@ -179,7 +179,8 @@ pswitch completion --uninstall    # 移除（省略 shell 时清理全部）
 - `deny_cidrs` 是拒绝来源，优先级高于 `allow_cidrs`：先命中 deny 就断开，再按
   allow 放行。回环地址不受这两个列表限制。用 `pswitch lan deny ...` 维护。
 - `no_proxy` 是绕过列表，`pswitch env` 会输出成 `no_proxy` / `NO_PROXY`，
-  `pswitch system on|use` 会写入 macOS 系统代理的 bypass 列表。写成数组或
+  `pswitch system on|use` 会写入系统代理的 bypass 列表（macOS `networksetup` /
+  Linux GNOME `ignore-hosts`）。写成数组或
   逗号分隔字符串都可以；加载时自动去空白、去重。用 `pswitch no-proxy`
   查看/增删，或用 `pswitch system bypass` 查看与系统列表的差异、`--merge` /
   `--overwrite` 从系统列表导入。改完后执行 `pswitch system on` 写入系统。
@@ -264,6 +265,9 @@ python bench/bench.py all --impl rust
 ## 注意事项
 
 - 系统代理指向本地端口后，`pswitch` 停掉就等于断网。建议先 `install` 再 `system on`。
+- Linux/GNOME 下 `system on|off|status|use|bypass` 通过 `gsettings` 修改
+  `org.gnome.system.proxy`（需要 GNOME 会话与 D-Bus；非 GNOME 桌面无效）；
+  `install` / `uninstall` 仍仅支持 macOS 的 launchd。
 - `pswitch system use` 会让系统代理直接连上游，绕过本地转发：此时 `pswitch use`、
   auto 选路和故障转移都不生效，上游挂了就直接断网。切回本地端口用 `pswitch system on`。
 - 手动 `use <名字>` 的语义是“钉死”；要自动避开坏上游就用 `use auto`。
